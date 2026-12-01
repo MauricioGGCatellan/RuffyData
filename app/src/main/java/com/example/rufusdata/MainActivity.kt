@@ -1,6 +1,17 @@
 
 package com.example.rufusdata
+ 
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
+import android.widget.Spinner
+import android.view.ViewGroup
+import android.text.TextUtils
+import android.view.Gravity
+import com.example.rufusdata.auth.AuthConfig 
 
+import com.example.rufusdata.network.SessionOption
+import com.example.rufusdata.network.UserOption
+import com.example.rufusdata.network.SessionSelectionRepository
 import android.Manifest
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -59,7 +70,7 @@ import com.example.rufusdata.network.UploadRepository
 
 class MainActivity : ComponentActivity() {
     companion object {
-        private const val API_BASE_URL = "http://10.0.2.2:5127"
+        private const val API_BASE_URL = "http://192.168.0.121:5127"
     }
     
     // Cores do RufusData
@@ -77,10 +88,20 @@ class MainActivity : ComponentActivity() {
     private lateinit var cameraStatusText: TextView
     private lateinit var startButton: Button
     private lateinit var stopButton: Button
+ 
+    // Seleção de sessão e participante
+    private lateinit var sessionSpinner: Spinner
+    private lateinit var participantSpinner: Spinner
 
-    // Identificação do participante e da sessão
-    private lateinit var sessionIdInput: EditText
-    private lateinit var participantIdInput: EditText
+    private lateinit var sessionSelectionStatusText: TextView
+
+    private lateinit var sessionAdapter: ArrayAdapter<SessionOption>
+    private lateinit var participantAdapter: ArrayAdapter<UserOption>
+
+    // Consulta GraphQL
+    private val sessionSelectionRepository by lazy {
+        SessionSelectionRepository(AuthConfig.GRAPHQL_URL)
+    }
 
     // Upload
     private lateinit var uploadButton: Button
@@ -182,7 +203,119 @@ class MainActivity : ComponentActivity() {
     }
     
     //Private functions
+    private fun <T> createStyledSpinnerAdapter(
+        items: MutableList<T>,
+        labelProvider: (T) -> String
+    ): ArrayAdapter<T> {
+
+        return object : ArrayAdapter<T>(
+            this,
+            android.R.layout.simple_spinner_item,
+            items
+        ) {
+
+            private fun createTextView(
+                text: String,
+                dropdown: Boolean
+            ): TextView {
+
+                return TextView(this@MainActivity).apply {
+
+                    this.text = text
+                    textSize = 15f
+
+                    setTextColor(
+                        Color.rgb(35, 35, 35)
+                    )
+
+                    gravity = Gravity.CENTER_VERTICAL
+
+                    setPadding(
+                        dp(14),
+                        dp(8),
+                        dp(14),
+                        dp(8)
+                    )
+
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+
+                    minimumHeight = dp(48)
+
+                    if (dropdown) {
+                        setBackgroundColor(Color.WHITE)
+                    }
+                }
+            }
+
+            // Texto exibido no campo fechado.
+            override fun getView(
+                position: Int,
+                convertView: View?,
+                parent: ViewGroup
+            ): View {
+
+                val item = getItem(position)
+
+                val label = item?.let {
+                    labelProvider(it)
+                } ?: ""
+
+                return createTextView(
+                    "$label    ▾",
+                    false
+                )
+            }
+
+            // Texto exibido nas opções da lista suspensa.
+            override fun getDropDownView(
+                position: Int,
+                convertView: View?,
+                parent: ViewGroup
+            ): View {
+
+                val item = getItem(position)
+
+                val label = item?.let {
+                    labelProvider(it)
+                } ?: ""
+
+                return createTextView(
+                    label,
+                    true
+                )
+            }
+        }
+    }   
     
+    private fun styleSpinner(spinner: Spinner) {
+
+        spinner.background = GradientDrawable().apply {
+            setColor(Color.WHITE)
+            setStroke(dp(1), green)
+            cornerRadius = dp(12).toFloat()
+        }
+
+        spinner.setPadding(
+            dp(14),
+            0,
+            dp(14),
+            0
+        )
+
+        spinner.minimumHeight = dp(52)
+
+        spinner.setPopupBackgroundDrawable(
+            GradientDrawable().apply {
+                setColor(Color.WHITE)
+                setStroke(dp(1), green)
+                cornerRadius = dp(12).toFloat()
+            }
+        )
+
+        spinner.dropDownVerticalOffset = dp(4)
+    }
+        
     private fun formatInstant(instant: Instant): String {
         val formatter = DateTimeFormatter
             .ofPattern("dd/MM/yyyy HH:mm:ss")
@@ -240,7 +373,7 @@ class MainActivity : ComponentActivity() {
             isVideoSession = false
         )
     }
-
+ 
     private fun refreshUploadAvailability() {
 
         if (!::uploadButton.isInitialized) return
@@ -262,10 +395,21 @@ class MainActivity : ComponentActivity() {
         val hasHeartRate =
             lastHeartRateSamples.isNotEmpty()
 
+        val selectedSession =
+            sessionSpinner.selectedItem as? SessionOption
+
+        val selectedUser =
+            participantSpinner.selectedItem as? UserOption
+
+        val hasSelection =
+            !selectedSession?.id.isNullOrBlank() &&
+            !selectedUser?.id.isNullOrBlank()
+
         val canUpload =
             videoExists &&
             hasHeartRate &&
             lastQueryWasSession &&
+            hasSelection &&
             !uploadCompleted
 
         uploadButton.isEnabled = canUpload
@@ -278,10 +422,26 @@ class MainActivity : ComponentActivity() {
 
         if (!canUpload && !uploadCompleted) {
 
-            uploadStatusText.text =
-                "Aguardando vídeo finalizado e dados de frequência cardíaca da sessão."
+            uploadStatusText.text = when {
+
+                !hasSelection ->
+                    "Selecione uma sessão e um participante."
+
+                !videoExists ->
+                    "Aguardando vídeo finalizado."
+
+                !hasHeartRate ->
+                    "Aguardando dados de frequência cardíaca."
+
+                !lastQueryWasSession ->
+                    "Consulte a frequência cardíaca da sessão."
+
+                else ->
+                    "Aguardando os dados necessários."
+            }
         }
     }
+ 
     private fun ensureLoggedIn(): Boolean {
         val token = AuthManager.getToken(this)
         if (token.isNullOrBlank()) {
@@ -294,7 +454,95 @@ class MainActivity : ComponentActivity() {
             return false
         }
         return true
-    }
+    } 
+    
+    private fun loadAvailableSessions() {
+
+        val token = AuthManager.getToken(this)
+
+        if (token.isNullOrBlank()) {
+
+            sessionSelectionStatusText.text =
+                "Sessão expirada. Faça login novamente."
+
+            return
+        }
+
+        sessionSpinner.isEnabled = false
+        participantSpinner.isEnabled = false
+
+        sessionSelectionStatusText.text =
+            "Carregando sessões do servidor..."
+
+        lifecycleScope.launch {
+
+            try {
+
+                val sessions =
+                    sessionSelectionRepository.fetchSessions(token)
+
+                // Limpa opções anteriores.
+                sessionAdapter.clear()
+                
+                sessionSpinner.isEnabled = false
+                sessionSpinner.alpha = 0.55f
+                
+                if (sessions.isEmpty()) {
+
+                    sessionAdapter.add(
+                        SessionOption(
+                            id = "",
+                            name = "Nenhuma sessão disponível",
+                            users = emptyList()
+                        )
+                    )
+
+                    sessionSelectionStatusText.text =
+                        "Nenhuma sessão foi encontrada para esta conta."
+
+                } else {
+
+                    sessionAdapter.add(
+                        SessionOption(
+                            id = "",
+                            name = "Selecione uma sessão",
+                            users = emptyList()
+                        )
+                    )
+
+                    sessionAdapter.addAll(sessions)
+
+                    sessionSelectionStatusText.text =
+                        "${sessions.size} sessões disponíveis."
+
+                    sessionSpinner.isEnabled = true
+                    sessionSpinner.alpha = 1f
+                }
+
+                sessionSpinner.setSelection(0)
+
+                // Reseta a lista de participantes.
+                updateParticipantOptions(null)
+
+            } catch (e: Exception) {
+
+                sessionAdapter.clear()
+
+                sessionAdapter.add(
+                    SessionOption(
+                        id = "",
+                        name = "Erro ao carregar sessões",
+                        users = emptyList()
+                    )
+                )
+
+                sessionSelectionStatusText.text =
+                    "Falha ao consultar sessões: ${e.message}"
+
+                updateParticipantOptions(null)
+            }
+        }
+    } 
     
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -304,11 +552,105 @@ class MainActivity : ComponentActivity() {
         if (!ensureLoggedIn()) return
         
         createScreen()
+        
+        configureSessionSelection()
+        
         refreshCameraStatus()
         
         refreshUploadAvailability()
+        
+        loadAvailableSessions()
     }
 
+    
+    private fun configureSessionSelection() {
+
+        sessionSpinner.onItemSelectedListener =
+            object : AdapterView.OnItemSelectedListener {
+
+                override fun onItemSelected(
+                    parent: AdapterView<*>?,
+                    view: View?,
+                    position: Int,
+                    id: Long
+                ) {
+
+                    val selectedSession =
+                        sessionAdapter.getItem(position)
+
+                    updateParticipantOptions(selectedSession)
+                }
+
+                override fun onNothingSelected(
+                    parent: AdapterView<*>?
+                ) {
+                    updateParticipantOptions(null)
+                }
+            }
+    }
+
+    private fun updateParticipantOptions(
+        session: SessionOption?
+    ) {
+
+        participantAdapter.clear()
+
+        val validSession =
+            session != null && session.id.isNotBlank()
+
+        if (!validSession) {
+
+            participantAdapter.add(
+                UserOption(
+                    id = "",
+                    name = "Selecione uma sessão primeiro",
+                    email = ""
+                )
+            )
+
+            participantSpinner.isEnabled = false
+            participantSpinner.alpha = 0.55f
+
+        } else {
+
+            val users = session!!.users
+
+            if (users.isEmpty()) {
+
+                participantAdapter.add(
+                    UserOption(
+                        id = "",
+                        name = "Nenhum participante encontrado",
+                        email = ""
+                    )
+                )
+
+                participantSpinner.isEnabled = false
+                participantSpinner.alpha = 0.55f
+
+            } else {
+
+                participantAdapter.add(
+                    UserOption(
+                        id = "",
+                        name = "Selecione um participante",
+                        email = ""
+                    )
+                )
+
+                participantAdapter.addAll(users)
+
+                participantSpinner.isEnabled = true
+                participantSpinner.alpha = 1f
+            }
+        }
+
+        participantSpinner.setSelection(0)
+
+        refreshUploadAvailability()
+    }
+
+    
     // ----------------------------------------------------
     // INTERFACE
     // ----------------------------------------------------
@@ -490,70 +832,97 @@ class MainActivity : ComponentActivity() {
             "Informe o identificador do participante para enviar os arquivos ao servidor.",
             14f,
             secondaryColor
+        ) 
+        
+        // ------------------------------------------------
+        // SELEÇÃO DE SESSÃO
+        // ------------------------------------------------
+
+        addText(
+            uploadCard,
+            "Sessão",
+            15f,
+            textColor,
+            true
         )
-        // Campo de sessãosession
-        sessionIdInput = EditText(this).apply {
-            hint = "ID da sessão"
-            textSize = 15f
-            inputType = InputType.TYPE_CLASS_TEXT
-            isSingleLine = true
-            setTextColor(textColor)
-            setHintTextColor(secondaryColor)
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-            background = GradientDrawable().apply {
-                setColor(Color.WHITE)
-                setStroke(dp(1), green)
-                cornerRadius = dp(12).toFloat()
-            }
+
+        sessionAdapter = createStyledSpinnerAdapter(
+            mutableListOf<SessionOption>()
+        ) { session ->
+            session.name
         }
-         
-        // Campo de identificação
-        participantIdInput = EditText(this).apply {
 
-            hint = "ID do participante"
+        sessionSpinner = Spinner(this).apply {
 
-            textSize = 15f
+            adapter = sessionAdapter
 
-            inputType = InputType.TYPE_CLASS_TEXT
+            isEnabled = false
+            alpha = 0.55f
 
-            isSingleLine = true
+            styleSpinner(this)
+        }
 
-            setTextColor(textColor)
-            setHintTextColor(secondaryColor)
-
-            setPadding(
-                dp(12),
-                dp(8),
-                dp(12),
-                dp(8)
+        uploadCard.addView(
+            sessionSpinner,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(52)
             )
+        )
 
-            background = GradientDrawable().apply {
-                setColor(Color.WHITE)
-                setStroke(dp(1), green)
-                cornerRadius = dp(12).toFloat()
-            }
+        // ------------------------------------------------
+        // SELEÇÃO DE PARTICIPANTE
+        // ------------------------------------------------
+
+        addText(
+            uploadCard,
+            "Participante",
+            15f,
+            textColor,
+            true
+        )
+
+        participantAdapter = createStyledSpinnerAdapter(
+            mutableListOf<UserOption>()
+        ) { user ->
+            user.name
+        }
+          
+        participantSpinner = Spinner(this).apply {
+
+            adapter = participantAdapter
+
+            isEnabled = false
+            alpha = 0.55f
+
+            styleSpinner(this)
         }
         
         uploadCard.addView(
-            sessionIdInput,
+            participantSpinner,
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 dp(52)
-            ).apply {
-                topMargin = dp(8)
-            }
+            )
         )
         
-        uploadCard.addView(
-            participantIdInput,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(52)
-            ).apply {
-                topMargin = dp(8)
-            }
+        // Status do carregamento
+        sessionSelectionStatusText = createText(
+            "Carregando sessões...",
+            14f,
+            secondaryColor
         )
+
+        uploadCard.addView(sessionSelectionStatusText)
+
+        // Botão de atualização
+        addButton(
+            uploadCard,
+            "Atualizar sessões",
+            false
+        ) {
+            loadAvailableSessions()
+        }
 
         // Status do upload
         uploadStatusText = createText(
@@ -831,35 +1200,43 @@ class MainActivity : ComponentActivity() {
     }
     
     private fun uploadSessionFiles() {
-        
-        val sessionId = sessionIdInput.text.toString().trim() 
-        val participantId =
-            participantIdInput.text.toString().trim()
+        val selectedSession =
+        sessionSpinner.selectedItem as? SessionOption
 
-        if (sessionId.isBlank()) {
-            
+        val selectedUser =
+            participantSpinner.selectedItem as? UserOption
+
+        val sessionId = selectedSession
+            ?.id
+            ?.takeIf { it.isNotBlank() }
+
+        val participantId = selectedUser
+            ?.id
+            ?.takeIf { it.isNotBlank() }
+
+        if (sessionId == null) {
+
             AlertDialog.Builder(this)
                 .setTitle("Sessão necessária")
-                .setMessage("Informe o identificador da sessão antes de enviar os arquivos.")
+                .setMessage("Selecione uma sessão.")
                 .setPositiveButton("OK", null)
                 .show()
-                
+
             return
         }
 
-        if (participantId.isBlank()) {
+        if (participantId == null) {
 
             AlertDialog.Builder(this)
-                .setTitle("Identificação necessária")
-                .setMessage(
-                    "Informe o identificador do participante antes de enviar os arquivos."
-                )
+                .setTitle("Participante necessário")
+                .setMessage("Selecione um participante.")
                 .setPositiveButton("OK", null)
                 .show()
 
             return
         }
-
+        
+    
         if (lastHeartRateSamples.isEmpty()) {
 
             showNoHeartRateDataMessage(
