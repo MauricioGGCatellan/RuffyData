@@ -30,6 +30,8 @@ import androidx.lifecycle.lifecycleScope
 
 import com.example.rufusdata.camera.CameraRecorderService
 import com.example.rufusdata.health.HealthConnectRepository
+import com.example.rufusdata.auth.AuthManager
+
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -280,11 +282,26 @@ class MainActivity : ComponentActivity() {
                 "Aguardando vídeo finalizado e dados de frequência cardíaca da sessão."
         }
     }
+    private fun ensureLoggedIn(): Boolean {
+        val token = AuthManager.getToken(this)
+        if (token.isNullOrBlank()) {
+            startActivity(
+                Intent(this, LoginActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+                }
+            )
+            finish()
+            return false
+        }
+        return true
+    }
     
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        
+        if (!ensureLoggedIn()) return
         
         createScreen()
         refreshCameraStatus()
