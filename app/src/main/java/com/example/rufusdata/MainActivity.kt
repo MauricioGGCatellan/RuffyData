@@ -106,6 +106,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var sessionAdapter: ArrayAdapter<SessionOption>
     private lateinit var participantAdapter: ArrayAdapter<UserOption>
 
+    private lateinit var recordingIndicator: View
+    
     // Consulta GraphQL
     private val sessionSelectionRepository by lazy {
         SessionSelectionRepository(AuthConfig.GRAPHQL_URL)
@@ -196,10 +198,13 @@ class MainActivity : ComponentActivity() {
             context: Context?,
             intent: Intent?
         ) {
+            
+            if (intent == null) return
 
-            val message = intent?.getStringExtra(
+            val message = intent.getStringExtra(
                 CameraRecorderService.EXTRA_STATUS
-            ) ?: return
+            ) ?: "Pronto para iniciar."
+
 
             val isRecording = intent.getBooleanExtra(
                 CameraRecorderService.EXTRA_IS_RECORDING,
@@ -332,6 +337,19 @@ class MainActivity : ComponentActivity() {
         return formatter.format(instant)
     }
 
+    private fun stopRecording() {
+        val intent = Intent(this, CameraRecorderService::class.java).apply {
+            action = CameraRecorderService.ACTION_STOP
+        }
+        startService(intent) 
+        
+        updateCameraUI(
+            "Finalizando gravação...",
+            true
+        )
+        updateRecordingIndicator()
+    }
+    
     private fun getHeartRateQueryWindow(): HeartRateQueryWindow {
 
         val preferences = getSharedPreferences(
@@ -735,6 +753,39 @@ class MainActivity : ComponentActivity() {
         ViewCompat.requestApplyInsets(parent)
     }
     
+    private fun startPreviewFlow() {
+        if (ContextCompat.checkSelfPermission(
+                this,
+                android.Manifest.permission.CAMERA
+            ) == PackageManager.PERMISSION_GRANTED
+        ) {
+            openCameraPreview()
+        } else {
+            requestCameraPermission()
+        }
+    }
+ 
+    private fun openCameraPreview() {
+        startActivity(
+            Intent(this, CameraPreviewActivity::class.java)
+        )
+    }
+    
+    private fun updateRecordingIndicator() {
+        val prefs = getSharedPreferences(
+            CameraRecorderService.PREFS_NAME,
+            MODE_PRIVATE
+        )
+
+        val isRecording = prefs.getBoolean(
+            CameraRecorderService.KEY_IS_RECORDING,
+            false
+        )
+
+        recordingIndicator.visibility =
+            if (isRecording) View.VISIBLE else View.GONE
+    }
+        
     private fun doLogout() {
         AuthManager.clear(this)
 
@@ -865,13 +916,36 @@ class MainActivity : ComponentActivity() {
 
         val cameraCard = createCard()
 
-        addText(
-            cameraCard,
+        val cameraHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val cameraTitle = createText(
             "Captura de vídeo",
             20f,
             textColor,
             true
         )
+
+        recordingIndicator = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(12), dp(12))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.RED)
+            }
+            visibility = View.GONE
+            val lp = layoutParams as LinearLayout.LayoutParams
+            lp.marginStart = dp(10)
+        }
+
+        cameraHeader.addView(
+            cameraTitle,
+            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        cameraHeader.addView(recordingIndicator)
+
+        cameraCard.addView(cameraHeader)
 
         addText(
             cameraCard,
@@ -893,7 +967,7 @@ class MainActivity : ComponentActivity() {
             "Iniciar gravação",
             true
         ) {
-            requestCameraPermission()
+            startPreviewFlow()
         }
 
         stopButton = addButton(
@@ -1776,25 +1850,7 @@ class MainActivity : ComponentActivity() {
             true
         )
     }
-
-    private fun stopRecording() {
-
-        val intent = Intent(
-            this,
-            CameraRecorderService::class.java
-        ).apply {
-
-            action = CameraRecorderService.ACTION_STOP
-        }
-
-        startService(intent)
-
-        updateCameraUI(
-            "Finalizando gravação...",
-            true
-        )
-    }
-
+ 
     private fun updateCameraUI(
         message: String,
         isRecording: Boolean
@@ -1807,6 +1863,11 @@ class MainActivity : ComponentActivity() {
 
         startButton.alpha = if (isRecording) 0.5f else 1f
         stopButton.alpha = if (isRecording) 1f else 0.5f
+        
+        if (::recordingIndicator.isInitialized) {
+            recordingIndicator.visibility =
+                if (isRecording) View.VISIBLE else View.GONE
+        }
     }
 
     private fun refreshCameraStatus() {
@@ -1860,6 +1921,10 @@ class MainActivity : ComponentActivity() {
 
         super.onResume()
 
+        if (::recordingIndicator.isInitialized) {
+            updateRecordingIndicator()
+        }
+    
         refreshCameraStatus()
     }
 }

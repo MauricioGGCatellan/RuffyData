@@ -31,7 +31,7 @@ import java.io.File
 
 class CameraRecorderService : LifecycleService() {
 
-    companion object {
+    companion object { 
         const val KEY_RECORDING_STARTED_AT =
             "recording_started_at"
 
