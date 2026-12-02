@@ -1,12 +1,19 @@
 
 package com.example.rufusdata
- 
+   
+import android.graphics.drawable.GradientDrawable
+import android.view.Gravity
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Spinner
 import android.view.ViewGroup
-import android.text.TextUtils
-import android.view.Gravity
+import android.text.TextUtils 
 import com.example.rufusdata.auth.AuthConfig 
 
 import com.example.rufusdata.network.SessionOption
@@ -19,16 +26,12 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Color
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
+import android.graphics.Typeface 
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.View
-import android.widget.Button
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.TextView
+import android.widget.Button 
 
 import androidx.activity.ComponentActivity
 import androidx.core.app.ActivityCompat
@@ -80,6 +83,11 @@ class MainActivity : ComponentActivity() {
     private val secondaryColor = Color.rgb(105, 105, 105)
 
     // Componentes da interface
+    private lateinit var floatingUserBar: LinearLayout
+    private lateinit var userAvatarView: ImageView
+    private lateinit var userNameView: TextView
+    private lateinit var logoutButtonView: TextView
+    
     private lateinit var healthStatusText: TextView
     private lateinit var healthResultText: TextView
     
@@ -650,7 +658,94 @@ class MainActivity : ComponentActivity() {
         refreshUploadAvailability()
     }
 
+    private fun createFloatingUserBar(parent: FrameLayout) {
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(18), dp(12), dp(18), dp(12))
+            background = GradientDrawable().apply {
+                setColor(Color.WHITE)
+                cornerRadius = 0f
+                setStroke(dp(1), green)
+            }
+            elevation = dp(8).toFloat()
+        }
+
+        val avatar = ImageView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(42), dp(42)).apply {
+                marginEnd = dp(12)
+            }
+            setImageResource(android.R.drawable.sym_def_app_icon)
+            scaleType = ImageView.ScaleType.CENTER_CROP
+        }
+
+        val textColumn = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        val userName = TextView(this).apply {
+            text = AuthManager.getUserName(this@MainActivity) ?: "Usuário"
+            textSize = 15f
+            setTextColor(textColor)
+            setTypeface(null, Typeface.BOLD)
+        }
+
+        val subtitle = TextView(this).apply {
+            text = "Sessão ativa"
+            textSize = 12f
+            setTextColor(secondaryColor)
+        }
+
+        textColumn.addView(userName)
+        textColumn.addView(subtitle)
+
+        val logout = TextView(this).apply {
+            text = "Deslogar"
+            textSize = 14f
+            setTextColor(green)
+            setTypeface(null, Typeface.BOLD)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            setOnClickListener { doLogout() }
+        }
+
+        bar.addView(avatar)
+        bar.addView(textColumn)
+        bar.addView(logout)
+
+        val params = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM
+        )
+
+        parent.addView(bar, params)
+
+        ViewCompat.setOnApplyWindowInsetsListener(parent) { _, insets ->
+            val navBarBottom = insets.getInsets(
+                WindowInsetsCompat.Type.navigationBars()
+            ).bottom
+
+            params.bottomMargin = navBarBottom
+            bar.layoutParams = params
+
+            insets
+        }
+
+        ViewCompat.requestApplyInsets(parent)
+    }
     
+    private fun doLogout() {
+        AuthManager.clear(this)
+
+        startActivity(
+            Intent(this, LoginActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+            }
+        )
+        finish()
+    }   
+        
     // ----------------------------------------------------
     // INTERFACE
     // ----------------------------------------------------
@@ -659,7 +754,7 @@ class MainActivity : ComponentActivity() {
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(22), dp(28), dp(22), dp(32))
+            setPadding(dp(22), dp(28), dp(22), dp(120))
             setBackgroundColor(bgColor)
         }
         
@@ -947,7 +1042,19 @@ class MainActivity : ComponentActivity() {
 
         addCardToRoot(root, uploadCard)
         
-        setContentView(scroll)
+        val frame = FrameLayout(this)
+
+        frame.addView(
+            scroll,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+
+        createFloatingUserBar(frame)
+
+        setContentView(frame)
 
         WindowCompat.getInsetsController(
             window,
@@ -1362,7 +1469,10 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-
+    private fun refreshUserBar() {
+        userNameView.text = AuthManager.getUserName(this) ?: "Usuário"
+    }
+    
     private fun showNoHeartRateDataMessage(
         isVideoSession: Boolean
     ) {
